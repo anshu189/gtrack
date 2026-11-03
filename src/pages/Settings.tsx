@@ -2,10 +2,13 @@ import { useState, useEffect, useRef } from 'react'
 import type { Gender, GoalId, TretinoinScheduleMode, UserSettings } from '@/types'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { firestore } from '@/lib/firebase'
-import { getDocs, setDoc, writeBatch } from 'firebase/firestore'
-import { userColl, userDoc } from '@/lib/paths'
+import { getDocs, writeBatch } from 'firebase/firestore'
+import { userColl } from '@/lib/paths'
 import { useAuthStore } from '@/stores/authStore'
-import { cleanForFirestore } from '@/lib/utils/firestore'
+import {
+  BACKUP_SCOPES, BackupFormatError, buildExport, exportFileName, importBackup, parseBackup,
+  type BackupScope,
+} from '@/lib/backup'
 import { Button, Card, Icon, SegmentedControl, SelectField, SettingRow, TextField, WeekStrip } from '@/components/ds'
 import { WEEKDAYS } from '@/lib/utils/tretinoin'
 import {
@@ -23,17 +26,6 @@ const DEFAULT_SETTINGS: UserSettings = {
   nutritionTargets: { calories: 3300, protein: 120, carbs: 420, fat: 95, fiber: 35 },
   waterGoalMl: 2000,
 }
-
-/**
- * Collections included in export / import — everything the signed-in user owns
- * except deletedMeals, which is a 24h undo buffer and not worth restoring.
- * `foods` is per user now, so custom foods and macro tweaks are backed up too.
- */
-const BACKUP_COLLECTIONS = [
-  'meals', 'history', 'favorites', 'workouts', 'waterLogs', 'weights',
-  'dailyNotes', 'tretinoinLogs', 'foods', 'categories', 'quantityPresets',
-  'nutritionSources', 'supplements',
-] as const
 
 /** Typed-confirmation phrase for the destructive reset, in place of a shared password. */
 const RESET_CONFIRM_PHRASE = 'delete my data'
@@ -82,6 +74,10 @@ export default function Settings() {
     .join(', ')
   const [importStatus, setImportStatus] = useState<string | null>(null)
   const [exportStatus, setExportStatus] = useState<string | null>(null)
+  const [exportScope, setExportScope] = useState<BackupScope>('all')
+  const [importScope, setImportScope] = useState<BackupScope>('all')
+  const [exporting, setExporting] = useState(false)
+  const [importing, setImporting] = useState(false)
 
   useEffect(() => {
     settingsStore.load()
@@ -162,73 +158,46 @@ export default function Settings() {
 
   const handleExport = async () => {
     setExportStatus(null)
+    setExporting(true)
     try {
-      const entries: Record<string, any[]> = {}
-      for (const name of BACKUP_COLLECTIONS) {
-        const snap = await getDocs(userColl(name))
-        entries[name] = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
-      }
-      const data = {
-        exportedAt: new Date().toISOString(),
-        version: '1.0.0',
-        settings: settingsStore.settings ?? null,
-        ...entries,
-      }
+      const data = await buildExport(exportScope)
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = `gtrak-export-${new Date().toISOString().split('T')[0]}.json`
+      a.download = exportFileName(exportScope)
       a.click()
       URL.revokeObjectURL(url)
-      setExportStatus('Export complete')
+      setExportStatus(`Exported ${Math.max(1, Math.round(blob.size / 1024))} KB`)
     } catch {
       setExportStatus('Export failed')
+    } finally {
+      setExporting(false)
     }
-    setTimeout(() => setExportStatus(null), 3000)
+    setTimeout(() => setExportStatus(null), 4000)
   }
 
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     setImportStatus(null)
     const file = e.target.files?.[0]
     if (!file) return
+    setImporting(true)
     try {
-      const text = await file.text()
-      const data = JSON.parse(text)
-      if (!data.version) {
-        setImportStatus('Invalid file: missing version')
-        return
-      }
-
-      const now = new Date().toISOString()
-      if (data.settings) {
-        await setDoc(userDoc('settings', data.settings.id ?? 'settings:default'), { ...data.settings, updatedAt: now })
-      }
-
-      for (const name of BACKUP_COLLECTIONS) {
-        const items = data[name]
-        if (!items?.length) continue
-        let batch = writeBatch(firestore)
-        let count = 0
-        for (const item of items) {
-          batch.set(userDoc(name, item.id ?? `${name}:${Date.now()}-${count}`), cleanForFirestore(item))
-          count++
-          if (count >= 490) {
-            await batch.commit()
-            batch = writeBatch(firestore)
-            count = 0
-          }
-        }
-        if (count > 0) await batch.commit()
-      }
-
-      setImportStatus('Import complete')
+      const data = parseBackup(await file.text())
+      const result = await importBackup(data, importScope)
+      const total = Object.values(result.written).reduce((s, n) => s + n, 0)
+      const notes = [
+        result.existingSkipped > 0 && `${result.existingSkipped} meals already here were kept`,
+        result.unmatchedItems > 0 && `${result.unmatchedItems} items had no matching food and carry no macros`,
+      ].filter(Boolean)
+      setImportStatus(`Imported ${total} records${notes.length ? `. ${notes.join('; ')}.` : '.'}`)
       settingsStore.load()
-    } catch {
-      setImportStatus('Import failed: invalid file')
+    } catch (err) {
+      setImportStatus(err instanceof BackupFormatError ? `Import failed: ${err.message}` : 'Import failed')
+    } finally {
+      setImporting(false)
     }
     if (fileInputRef.current) fileInputRef.current.value = ''
-    setTimeout(() => setImportStatus(null), 3000)
   }
 
   const handleReset = async () => {
@@ -537,31 +506,60 @@ export default function Settings() {
           </Button>
         </div>
 
-        <Card title="Export data" description="Download all your data as a JSON file.">
-          <div className="flex items-center gap-3">
-            <Button
-              variant="secondary"
-              size="sm"
-              className="h-11"
-              icon={<Icon name="download" size={16} />}
-              onClick={handleExport}
+        <Card title="Export data" description="Download a JSON file, read fresh from your account.">
+          <div className="flex flex-col gap-3">
+            <SelectField
+              label="What to export"
+              value={exportScope}
+              onChange={(e) => setExportScope(e.target.value as BackupScope)}
+              hint={BACKUP_SCOPES.find((o) => o.value === exportScope)?.exports}
+              disabled={exporting}
             >
-              Export
-            </Button>
-            {exportStatus && <span className="footnote text-success">{exportStatus}</span>}
+              {BACKUP_SCOPES.map((o) => (
+                <option key={o.value} value={o.value}>{o.label}</option>
+              ))}
+            </SelectField>
+            <div className="flex items-center gap-3">
+              <Button
+                variant="secondary"
+                size="sm"
+                className="h-11"
+                icon={<Icon name="download" size={16} />}
+                onClick={handleExport}
+                disabled={exporting}
+                isLoading={exporting}
+              >
+                {exporting ? 'Exporting…' : 'Export'}
+              </Button>
+              {exportStatus && <span className="footnote text-ink-2">{exportStatus}</span>}
+            </div>
           </div>
         </Card>
 
-        <Card title="Import data" description="Upload a previously exported JSON file. Existing data is preserved; imported records are added.">
-          <div>
+        <Card title="Import data" description="Upload a GTrak export. Only the part you pick is imported.">
+          <div className="flex flex-col gap-3">
+            <SelectField
+              label="What to import"
+              value={importScope}
+              onChange={(e) => setImportScope(e.target.value as BackupScope)}
+              hint={BACKUP_SCOPES.find((o) => o.value === importScope)?.imports}
+              disabled={importing}
+            >
+              {BACKUP_SCOPES.map((o) => (
+                <option key={o.value} value={o.value}>{o.label}</option>
+              ))}
+            </SelectField>
             <input
               ref={fileInputRef}
               type="file"
-              accept=".json"
-              className="w-full cursor-pointer footnote text-ink-2 file:mr-3 file:cursor-pointer file:rounded-pill file:border-0 file:bg-surface-2 file:px-4 file:py-2 file:btn-label file:text-black hover:file:bg-fill-strong"
+              accept=".json,application/json"
+              aria-label="Choose a GTrak export file"
+              disabled={importing}
+              className="w-full min-w-0 cursor-pointer footnote text-ink-2 file:mr-3 file:cursor-pointer file:rounded-pill file:border-0 file:bg-surface-2 file:px-4 file:py-2 file:btn-label file:text-black hover:file:bg-fill-strong"
               onChange={handleImport}
             />
-            {importStatus && <span className="footnote text-success">{importStatus}</span>}
+            {importing && <span className="footnote text-ink-2">Importing…</span>}
+            {importStatus && <span className="footnote text-ink-2">{importStatus}</span>}
           </div>
         </Card>
 
