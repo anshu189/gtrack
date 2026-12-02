@@ -17,6 +17,8 @@ export interface UserProfile {
    * not get them back on the next sign-in.
    */
   supplementsSeededAt?: string
+  /** Set once banana/apple piece weights and their past meal items are repaired (lib/repairs.ts). */
+  pieceWeightsFixedAt?: string
   lastLoginAt?: string
   createdAt?: string
   updatedAt?: string

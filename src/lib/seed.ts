@@ -9,6 +9,7 @@ import macroOverrides from '@/data/macroOverrides'
 import quantityPresetsSeed from '@/data/quantityPresets'
 import nutritionSourcesSeed from '@/data/nutritionSources'
 import supplementsSeed from '@/data/supplements'
+import { repairPieceWeights } from '@/lib/repairs'
 import type { Food, UserSettings } from '@/types'
 
 const BATCH_LIMIT = 490
@@ -37,6 +38,7 @@ export async function provisionUser(uid: string) {
   await seedNutritionSources(uid)
   await seedSettings(uid)
   await seedSupplements(uid)
+  await repairPieceWeights(uid)
 }
 
 /**
