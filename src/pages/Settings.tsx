@@ -11,6 +11,7 @@ import {
 } from '@/lib/backup'
 import { Button, Card, Icon, SegmentedControl, SelectField, SettingRow, TextField, WeekStrip } from '@/components/ds'
 import { WEEKDAYS } from '@/lib/utils/tretinoin'
+import { cn } from '@/lib/utils/cn'
 import {
   AGE_RANGE,
   GENDER_OPTIONS,
@@ -40,6 +41,39 @@ const RESET_COLLECTIONS = [
   'dailyNotes', 'tretinoinLogs', 'settings', 'deletedMeals',
 ] as const
 
+/** How far the floating Save button sits above the tab bar: 18 inset + 64 pill + 12 gap. */
+const SAVE_BAR_BOTTOM = 94
+
+/**
+ * Everything the Save button writes, in one comparable shape. Built from the
+ * saved settings and from the fields alike, so "is there anything to save?"
+ * is a plain comparison rather than a flag every input has to remember to set.
+ */
+function formFromSettings(s: UserSettings) {
+  const t = s.nutritionTargets
+  const d = DEFAULT_SETTINGS.nutritionTargets!
+  return {
+    calories: t?.calories ?? d.calories!,
+    protein: t?.protein ?? d.protein!,
+    carbs: t?.carbs ?? d.carbs!,
+    fat: t?.fat ?? d.fat!,
+    fiber: t?.fiber ?? d.fiber!,
+    waterGoal: s.waterGoalMl ?? DEFAULT_SETTINGS.waterGoalMl!,
+    gender: s.profile?.gender,
+    age: s.profile?.age,
+    heightCm: s.profile?.heightCm,
+    weightKg: s.profile?.weightKg,
+    goal: (s.profile?.goal ?? '') as GoalId | '',
+    tretinoinMode: s.tretinoinSchedule?.mode ?? ('auto' as TretinoinScheduleMode),
+    tretinoinDays: [...(s.tretinoinSchedule?.weekdays ?? [])].sort((a, b) => a - b),
+    showSupplements: s.showSupplements !== false,
+  }
+}
+
+type SettingsForm = ReturnType<typeof formFromSettings>
+
+const sameForm = (a: SettingsForm, b: SettingsForm) => JSON.stringify(a) === JSON.stringify(b)
+
 export default function Settings() {
   const settingsStore = useSettingsStore()
   const authUser = useAuthStore((s) => s.user)
@@ -64,6 +98,7 @@ export default function Settings() {
   const [showSupplements, setShowSupplements] = useState(true)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
+  const [saveFailed, setSaveFailed] = useState(false)
   const [confirmReset, setConfirmReset] = useState(false)
   const [resetConfirmText, setResetConfirmText] = useState('')
   const [resetting, setResetting] = useState(false)
@@ -86,23 +121,35 @@ export default function Settings() {
   useEffect(() => {
     if (settingsStore.settings) {
       const s = settingsStore.settings
-      setCalories(s.nutritionTargets?.calories ?? DEFAULT_SETTINGS.nutritionTargets!.calories!)
-      setProtein(s.nutritionTargets?.protein ?? DEFAULT_SETTINGS.nutritionTargets!.protein!)
-      setCarbs(s.nutritionTargets?.carbs ?? DEFAULT_SETTINGS.nutritionTargets!.carbs!)
-      setFat(s.nutritionTargets?.fat ?? DEFAULT_SETTINGS.nutritionTargets!.fat!)
-      setFiber(s.nutritionTargets?.fiber ?? DEFAULT_SETTINGS.nutritionTargets!.fiber!)
-      setWaterGoal(s.waterGoalMl ?? DEFAULT_SETTINGS.waterGoalMl!)
+      const f = formFromSettings(s)
+      setCalories(f.calories)
+      setProtein(f.protein)
+      setCarbs(f.carbs)
+      setFat(f.fat)
+      setFiber(f.fiber)
+      setWaterGoal(f.waterGoal)
       setTheme(s.theme ?? 'light')
-      setGender(s.profile?.gender)
-      setAge(s.profile?.age)
-      setHeightCm(s.profile?.heightCm)
-      setWeightKg(s.profile?.weightKg)
-      setGoal(s.profile?.goal ?? '')
-      setTretinoinMode(s.tretinoinSchedule?.mode ?? 'auto')
-      setTretinoinDays(s.tretinoinSchedule?.weekdays ?? [])
-      setShowSupplements(s.showSupplements !== false)
+      setGender(f.gender)
+      setAge(f.age)
+      setHeightCm(f.heightCm)
+      setWeightKg(f.weightKg)
+      setGoal(f.goal)
+      setTretinoinMode(f.tretinoinMode)
+      setTretinoinDays(f.tretinoinDays)
+      setShowSupplements(f.showSupplements)
     }
   }, [settingsStore.settings])
+
+  const currentForm: SettingsForm = {
+    calories, protein, carbs, fat, fiber, waterGoal,
+    gender, age, heightCm, weightKg, goal,
+    tretinoinMode,
+    tretinoinDays: [...tretinoinDays].sort((a, b) => a - b),
+    showSupplements,
+  }
+  // Nothing to save until the stored settings have loaded to compare against.
+  const isDirty = !!settingsStore.settings && !sameForm(currentForm, formFromSettings(settingsStore.settings))
+  const showSaveBar = isDirty || saving || saved
 
   /**
    * Keeps a number field empty rather than forcing a 0 into it. An empty
@@ -150,8 +197,14 @@ export default function Settings() {
       },
       showSupplements,
     }
+    setSaveFailed(false)
     await settingsStore.save(settings)
     setSaving(false)
+    // The store keeps the error rather than throwing it.
+    if (useSettingsStore.getState().error) {
+      setSaveFailed(true)
+      return
+    }
     setSaved(true)
     setTimeout(() => setSaved(false), 2000)
   }
@@ -412,7 +465,33 @@ export default function Settings() {
               value={String(fiber)}
               onChange={(e) => setFiber(Number(e.target.value) || 0)}
             />
+            <TextField
+              label="Water (ml)"
+              type="number"
+              inputMode="numeric"
+              min={0}
+              step={100}
+              value={String(waterGoal)}
+              onChange={(e) => setWaterGoal(Number(e.target.value) || 0)}
+            />
           </div>
+        </Card>
+
+        <Card
+          title="Supplements"
+          description="The Supplements row under your meals, and its chart on Analytics."
+        >
+          <SettingRow
+            label="Show the Supplements row"
+            description={
+              showSupplements
+                ? 'Shown on Home and Meals.'
+                : 'Hidden. Anything already logged still counts in your totals.'
+            }
+            checked={showSupplements}
+            onChange={setShowSupplements}
+            className="-mx-4"
+          />
         </Card>
 
         <Card
@@ -465,46 +544,6 @@ export default function Settings() {
           </div>
         </Card>
 
-        <Card
-          title="Supplements"
-          description="The Supplements row under your meals, and its chart on Analytics."
-        >
-          <SettingRow
-            label="Show the Supplements row"
-            description={
-              showSupplements
-                ? 'Shown on Home and Meals.'
-                : 'Hidden. Anything already logged still counts in your totals.'
-            }
-            checked={showSupplements}
-            onChange={setShowSupplements}
-            className="-mx-4"
-          />
-        </Card>
-
-        <Card title="Water goal">
-          <TextField
-              label="Daily target (ml)"
-              type="number"
-              inputMode="numeric"
-              min={0}
-              step={100}
-              value={String(waterGoal)}
-              onChange={(e) => setWaterGoal(Number(e.target.value) || 0)}
-            />
-        </Card>
-
-
-        <div className="flex items-center gap-3">
-          <Button
-            onClick={handleSave}
-            disabled={saving}
-            isLoading={saving}
-            icon={saved && !saving ? <Icon name="check" size={18} /> : undefined}
-          >
-            {saving ? 'Saving…' : saved ? 'Saved' : 'Save settings'}
-          </Button>
-        </div>
 
         <Card title="Export data" description="Download a JSON file, read fresh from your account.">
           <div className="flex flex-col gap-3">
@@ -613,6 +652,41 @@ export default function Settings() {
             </div>
           )}
         </Card>
+
+        {/* Room to scroll the last card clear of the floating Save button. */}
+        {showSaveBar && <div aria-hidden="true" className="h-14" />}
+      </div>
+
+      {/*
+        Floating Save: appears as soon as anything differs from what is saved,
+        centred over the tab bar, so it is never a scroll away from the field
+        you just changed. Above the tab bar's z-40 so its scrim cannot cover it.
+      */}
+      <div
+        className={cn(
+          'pointer-events-none fixed inset-x-0 z-50 flex flex-col items-center gap-2 transition-all duration-200 ease-out',
+          showSaveBar ? 'translate-y-0 opacity-100' : 'translate-y-4 opacity-0',
+        )}
+        style={{ bottom: SAVE_BAR_BOTTOM }}
+        aria-live="polite"
+      >
+        {saveFailed && isDirty && !saving && (
+          <p className="footnote rounded-pill bg-surface px-3 py-1 text-protein shadow-card">
+            Couldn't save. Try again.
+          </p>
+        )}
+        <Button
+          size="md"
+          className={cn('shadow-float', showSaveBar && 'pointer-events-auto')}
+          onClick={handleSave}
+          disabled={saving || !isDirty}
+          isLoading={saving}
+          tabIndex={showSaveBar ? 0 : -1}
+          aria-hidden={!showSaveBar}
+          icon={saved && !saving && !isDirty ? <Icon name="check" size={16} /> : undefined}
+        >
+          {saving ? 'Saving…' : saved && !isDirty ? 'Saved' : 'Save settings'}
+        </Button>
       </div>
     </>
   )
