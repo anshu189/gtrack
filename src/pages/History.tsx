@@ -56,6 +56,8 @@ export default function History() {
   const [editWeightNotes, setEditWeightNotes] = useState('')
   const [editNoteContent, setEditNoteContent] = useState('')
   const [waterChanged, setWaterChanged] = useState(false)
+  /** Tretinoin as edited, written only on Save like every other field. */
+  const [editTretApplied, setEditTretApplied] = useState(false)
   const [expandedMeals, setExpandedMeals] = useState<Set<string>>(new Set())
   const [resolvedFoodNames, setResolvedFoodNames] = useState<Record<string, string>>({})
   const [editSupplements, setEditSupplements] = useState<Record<string, number>>({})
@@ -165,17 +167,19 @@ export default function History() {
     await waterRepository.add(entry)
     setWaterLogs((prev) => [...prev, entry])
     setWaterTotal((prev) => prev + (log.amount ?? 0))
+    if (editing) setWaterChanged(true)
   }
 
-  const handleTretinoinToggleInHistory = async (applied: boolean) => {
+  const savedTretApplied = tretinoinLogs[0]?.applied ?? false
+
+  const saveTretinoin = async (applied: boolean) => {
     const now = new Date().toISOString()
-    const id = `tret:${selectedDate}`
     const entry: TretinoinLog = {
-      id,
+      id: `tret:${selectedDate}`,
       date: selectedDate,
       applied,
       timestamp: now,
-      createdAt: now,
+      createdAt: tretinoinLogs[0]?.createdAt ?? now,
       updatedAt: now,
     }
     await tretinoinRepository.add(entry)
@@ -240,6 +244,7 @@ export default function History() {
     setEditWeightNotes(weightEntry?.notes ?? '')
     setEditNoteContent(dailyNote?.content ?? '')
     setEditSupplements(loggedSupplements)
+    setEditTretApplied(savedTretApplied)
     setWaterChanged(false)
     setEditing(true)
     setHasChanges(false)
@@ -252,8 +257,9 @@ export default function History() {
       editWeightNotes !== (weightEntry?.notes ?? '')
     const workoutChanged = editWorkout !== workout
     const noteChanged = editNoteContent !== (dailyNote?.content ?? '')
-    setHasChanges(weightChanged || workoutChanged || noteChanged || waterChanged || supplementsChanged)
-  }, [editing, editWorkout, editWeight, editWeightUnit, editWeightNotes, editNoteContent, workout, weightEntry, dailyNote, waterChanged, supplementsChanged])
+    const tretChanged = editTretApplied !== savedTretApplied
+    setHasChanges(weightChanged || workoutChanged || noteChanged || waterChanged || supplementsChanged || tretChanged)
+  }, [editing, editWorkout, editWeight, editWeightUnit, editWeightNotes, editNoteContent, workout, weightEntry, dailyNote, waterChanged, supplementsChanged, editTretApplied, savedTretApplied])
 
   const toggleMealExpand = (mealId: string) => {
     setExpandedMeals((prev) => {
@@ -331,6 +337,10 @@ export default function History() {
         createdAt: prev?.createdAt ?? now,
         updatedAt: now,
       }))
+    }
+
+    if (editTretApplied !== savedTretApplied) {
+      await saveTretinoin(editTretApplied)
     }
 
     if (supplementsChanged) {
@@ -606,8 +616,8 @@ export default function History() {
             )) && (
             <Card title="Tretinoin">
               <TretinoinTracker
-                todayLog={tretinoinLogs[0] ?? null}
-                onToggle={editing ? handleTretinoinToggleInHistory : () => {}}
+                todayLog={editing ? { applied: editTretApplied } : tretinoinLogs[0] ?? null}
+                onToggle={editing ? setEditTretApplied : () => {}}
               />
             </Card>
           )}

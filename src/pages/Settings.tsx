@@ -477,10 +477,7 @@ export default function Settings() {
           </div>
         </Card>
 
-        <Card
-          title="Supplements"
-          description="The Supplements row under your meals, and its chart on Analytics."
-        >
+        <Card>
           <SettingRow
             label="Show the Supplements row"
             description={

@@ -569,7 +569,13 @@ const Dashboard = () => {
         {/* Daily Notes */}
         <Card>
           <p className="title-2 mb-4 text-black">Daily notes</p>
-          <DailyNoteEditor key={`note-${selectedDate}`} date={selectedDate} note={dailyNoteStore.note} onSave={handleSaveNote} />
+          <DailyNoteEditor
+            key={`note-${selectedDate}`}
+            date={selectedDate}
+            ready={dailyNoteStore.loadedDate === selectedDate}
+            note={dailyNoteStore.loadedDate === selectedDate ? dailyNoteStore.note : undefined}
+            onSave={handleSaveNote}
+          />
         </Card>
       </div>
     </>
