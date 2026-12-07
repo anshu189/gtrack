@@ -19,6 +19,16 @@ export interface UserProfile {
   supplementsSeededAt?: string
   /** Set once banana/apple piece weights and their past meal items are repaired (lib/repairs.ts). */
   pieceWeightsFixedAt?: string
+  /**
+   * Optional sign-in name, lowercase. Mirrors usernames/{username}, which the
+   * rules keep in step with this field (lib/repositories/usernameRepository.ts).
+   */
+  username?: string
+  /**
+   * Absent until the first username is set, then 0; +1 for every change or
+   * removal after that. Capped by USERNAME_CHANGE_LIMIT (lib/utils/username.ts).
+   */
+  usernameChanges?: number
   lastLoginAt?: string
   createdAt?: string
   updatedAt?: string

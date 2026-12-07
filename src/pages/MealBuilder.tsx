@@ -3,8 +3,8 @@ import { useLocation } from 'react-router-dom'
 import type { Food, Meal, MealItem } from '@/types'
 import { useMealStore } from '@/stores/mealStore'
 import { useSettingsStore } from '@/stores/settingsStore'
-import { MealCard, AddItem, QuantityPicker, FoodMacroEditor, UndoBanner, SupplementsRow } from '@/components/meal'
-import { Button, Card, DatePicker, Icon, IconButton, TextField } from '@/components/ds'
+import { MealCard, AddItem, QuantityPicker, FoodMacroEditor, UndoBanner, SupplementsRow, MealNameInput } from '@/components/meal'
+import { Button, Card, DatePicker, Icon, IconButton } from '@/components/ds'
 import { cleanForFirestore } from '@/lib/utils/firestore'
 import { regularMeals } from '@/lib/utils/supplements'
 
@@ -58,8 +58,8 @@ const MealBuilder = () => {
     setSelectedDate(next.toISOString().split('T')[0])
   }
 
-  const handleCreateMeal = () => {
-    const name = mealNameInput.trim()
+  const handleCreateMeal = (rawName: string = mealNameInput) => {
+    const name = rawName.trim()
     if (!name) return
     const id = `meal:${Date.now()}-${Math.floor(Math.random() * 10000)}`
     const meal: Meal = {
@@ -194,28 +194,11 @@ const MealBuilder = () => {
           onUndo={handleUndo}
         />
 
-        {/* New meal. The DS TextField's inline action is disabled until there
-            is input, which is exactly the meal-name-required rule. */}
+        {/* New meal. Create stays disabled until there is a name (the
+            meal-name-required rule); tapping a suggested name creates at once. */}
         <Card>
           <p className="title-2 mb-4 text-black">New meal</p>
-          <TextField
-            label="Meal name"
-            isLabelHidden
-            value={mealNameInput}
-            onChange={(e) => setMealNameInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && mealNameInput.trim()) {
-                e.preventDefault()
-                handleCreateMeal()
-              }
-            }}
-            placeholder="Meal name"
-            action={{
-              label: 'Create',
-              onClick: handleCreateMeal,
-              disabled: !mealNameInput.trim(),
-            }}
-          />
+          <MealNameInput value={mealNameInput} onChange={setMealNameInput} onCreate={handleCreateMeal} />
         </Card>
 
         {/* Current meal being edited */}

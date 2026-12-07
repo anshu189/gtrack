@@ -5,6 +5,7 @@ import { firestore } from '@/lib/firebase'
 import { getDocs, writeBatch } from 'firebase/firestore'
 import { userColl } from '@/lib/paths'
 import { useAuthStore } from '@/stores/authStore'
+import { UsernameSetting } from '@/components/auth'
 import {
   BACKUP_SCOPES, BackupFormatError, buildExport, exportFileName, importBackup, parseBackup,
   type BackupScope,
@@ -340,6 +341,7 @@ export default function Settings() {
                 <p className="truncate subhead text-ink-2">{authUser?.email ?? '—'}</p>
               </div>
             </div>
+            <UsernameSetting />
             <div>
               <Button
                 variant="secondary"

@@ -57,19 +57,89 @@ service cloud.firestore {
       allow create, delete: if false;
     }
 
+    function usernameDoc(name) {
+      return /databases/$(database)/documents/usernames/$(name);
+    }
+
+    function profileAfter() {
+      return getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    // No limit on username changes. A uid, not an email: this file is public.
+    // Keep in step with UNLIMITED_USERNAME_UIDS in src/lib/utils/username.ts.
+    function isFounder() {
+      return request.auth.uid in ['7rmNkvfzwacX6kAUCU5u3hhpZcm1'];
+    }
+
+    // usernameChanges is absent until the first username, which sets it to 0.
+    // Every change or removal after that adds exactly 1, up to 2 (the
+    // USERNAME_CHANGE_LIMIT in src/lib/utils/username.ts).
+    function usernameChangeCounted() {
+      let firstSet = resource.data.get('username', null) == null
+        && resource.data.get('usernameChanges', null) == null;
+      let after = request.resource.data.get('usernameChanges', null);
+      return (firstSet && after == 0)
+        || (!firstSet
+          && after == resource.data.get('usernameChanges', 0) + 1
+          && (after <= 2 || isFounder()));
+    }
+
+    // The profile's username may only change in the same commit that takes
+    // the new name for this uid and gives the old one back, and that counts
+    // the change. Neither field can be edited on its own.
+    function usernameKeptInStep(uid) {
+      let next = request.resource.data.get('username', null);
+      let prev = resource.data.get('username', null);
+      let changesSame = request.resource.data.get('usernameChanges', null)
+        == resource.data.get('usernameChanges', null);
+      return (next == prev && changesSame) || (
+        next != prev
+        && (next == null || (existsAfter(usernameDoc(next)) && getAfter(usernameDoc(next)).data.uid == uid))
+        && (prev == null || !existsAfter(usernameDoc(prev)))
+        && usernameChangeCounted()
+      );
+    }
+
     match /users/{uid} {
       allow read: if isOwner(uid);
-      allow create: if isOwner(uid) && takesOneSeat();
-      allow update: if isOwner(uid);
+      allow create: if isOwner(uid) && takesOneSeat()
+        && !('username' in request.resource.data)
+        && !('usernameChanges' in request.resource.data);
+      allow update: if isOwner(uid) && usernameKeptInStep(uid);
 
       // Profiles are never deleted from the client: allowing it would let a
       // user drop and recreate their profile to burn seats.
       allow delete: if false;
 
       // Every per-domain subcollection: meals, foods, history, settings, ...
-      match /{document=**} {
+      // {collection} makes this start one level down. A bare {document=**}
+      // also matches zero segments in rules v2, i.e. users/{uid} itself, and
+      // would let the owner write their profile past every rule above
+      // (seat cap, no delete, username checks).
+      match /{collection}/{document=**} {
         allow read, write: if isOwner(uid);
       }
+    }
+
+    // Optional sign-in names: usernames/{name} -> { uid, email, createdAt }.
+    // The sign-in screen looks a name up before anyone is signed in, so a
+    // single name can be read by anyone. Listing them is never allowed.
+    // A name belongs to one account and an account holds one name: a name is
+    // created or deleted only in the commit that sets or clears the owner's
+    // profile.username, and is never overwritten.
+    match /usernames/{name} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if signedIn()
+        && name.matches('^[a-z0-9][a-z0-9_.]{2,19}$')
+        && request.resource.data.keys().hasOnly(['uid', 'email', 'createdAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.email == request.auth.token.email
+        && profileAfter().get('username', null) == name;
+      allow delete: if signedIn()
+        && resource.data.uid == request.auth.uid
+        && profileAfter().get('username', null) != name;
+      allow update: if false;
     }
 
     // Legacy pre-auth global collections (foods, meals, history, ...).

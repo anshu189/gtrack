@@ -11,13 +11,50 @@ import {
   signUpWithEmail,
   type AuthUser,
 } from '@/lib/firebase'
-import { providerFromId, SeatsFullError, SeatsMissingError, userRepository } from '@/lib/repositories'
+import {
+  providerFromId,
+  SeatsFullError,
+  SeatsMissingError,
+  UsernameTakenError,
+  usernameRepository,
+  userRepository,
+} from '@/lib/repositories'
 import { provisionUser } from '@/lib/seed'
 import { authErrorMessage } from '@/lib/utils/authErrors'
+import { looksLikeEmail, normalizeUsername, usernameError } from '@/lib/utils/username'
 import type { SeatCounter, UserProfile } from '@/types'
 
 const SEATS_FULL_MESSAGE = 'All seats are full. Please wait for next round.'
 const SEATS_MISSING_MESSAGE = 'Sign-ups are not open yet. Please try again later.'
+const BAD_LOGIN_MESSAGE = 'Email, username or password is incorrect.'
+
+/**
+ * The username picked on the sign-up form. It can only be taken once the
+ * profile exists, so init() claims it after provisioning.
+ */
+let pendingUsername: string | undefined
+
+/** The sign-in field takes an email or a username; returns the email to use. */
+async function resolveEmail(identifier: string): Promise<string | undefined> {
+  if (looksLikeEmail(identifier)) return identifier.trim()
+  const name = normalizeUsername(identifier)
+  if (usernameError(name)) return undefined
+  try {
+    return await usernameRepository.lookupEmail(name)
+  } catch (e) {
+    // The usernames rule is not published yet (rules are pasted by hand).
+    if ((e as { code?: string })?.code === 'permission-denied') {
+      throw new Error('Username sign-in is not available yet. Use your email.')
+    }
+    throw e
+  }
+}
+
+function isBadLogin(e: unknown) {
+  const code = (e as { code?: string })?.code
+  return code === 'auth/invalid-credential' || code === 'auth/wrong-password'
+    || code === 'auth/user-not-found' || code === 'auth/invalid-email'
+}
 
 type AuthState = {
   user?: AuthUser
@@ -31,11 +68,14 @@ type AuthState = {
   notice?: string | null
   init: () => () => void
   loadSeats: () => Promise<void>
-  signUp: (email: string, password: string, displayName?: string) => Promise<void>
-  signIn: (email: string, password: string, remember?: boolean) => Promise<void>
+  signUp: (email: string, password: string, displayName?: string, username?: string) => Promise<void>
+  /** `identifier` is an email or a username. */
+  signIn: (identifier: string, password: string, remember?: boolean) => Promise<void>
   signInWithGoogle: (remember?: boolean) => Promise<void>
   signOut: () => Promise<void>
   resetPassword: (email: string) => Promise<void>
+  /** Sets, changes or (with an empty name) removes the signed-in user's username. */
+  setUsername: (name: string) => Promise<void>
   clearFeedback: () => void
 }
 
@@ -78,8 +118,24 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         await provisionUser(user.uid)
         if (!existing?.provisionedAt) await userRepository.markProvisioned(user.uid)
 
+        // A username that was free when the form checked it can still be
+        // taken by the time the account exists. The account is fine either
+        // way, so this is a notice, not a failed sign-up.
+        let notice: string | null = null
+        const wanted = pendingUsername
+        pendingUsername = undefined
+        if (wanted && user.email) {
+          try {
+            await usernameRepository.claim(user.uid, user.email, wanted)
+          } catch (e) {
+            notice = e instanceof UsernameTakenError
+              ? `@${wanted} was taken just now. Pick another username in Settings.`
+              : `Your account is ready, but the username could not be saved. Set it in Settings.`
+          }
+        }
+
         const profile = await userRepository.getProfile(user.uid)
-        set({ user, profile, loading: false, initialized: true, error: null })
+        set({ user, profile, loading: false, initialized: true, error: null, notice })
       } catch (e) {
         const message =
           e instanceof SeatsFullError ? SEATS_FULL_MESSAGE
@@ -111,23 +167,39 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
   },
 
-  signUp: async (email: string, password: string, displayName?: string) => {
+  signUp: async (email: string, password: string, displayName?: string, username?: string) => {
     set({ loading: true, error: null, notice: null })
     try {
+      const name = username ? normalizeUsername(username) : ''
+      if (name) {
+        const invalid = usernameError(name)
+        if (invalid) throw new Error(invalid)
+        if (!(await usernameRepository.isAvailable(name))) throw new UsernameTakenError()
+      }
+      pendingUsername = name || undefined
       await signUpWithEmail(email, password, displayName)
       // init()'s observer takes it from here.
     } catch (e) {
-      set({ loading: false, error: authErrorMessage(e) })
+      pendingUsername = undefined
+      set({
+        loading: false,
+        error: e instanceof UsernameTakenError ? 'That username is taken. Try another.' : authErrorMessage(e),
+      })
     }
   },
 
-  signIn: async (email: string, password: string, remember = true) => {
+  signIn: async (identifier: string, password: string, remember = true) => {
     set({ loading: true, error: null, notice: null })
     try {
+      const email = await resolveEmail(identifier)
+      if (!email) {
+        set({ loading: false, error: BAD_LOGIN_MESSAGE })
+        return
+      }
       await setRememberMe(remember)
       await signInWithEmail(email, password)
     } catch (e) {
-      set({ loading: false, error: authErrorMessage(e) })
+      set({ loading: false, error: isBadLogin(e) ? BAD_LOGIN_MESSAGE : authErrorMessage(e) })
     }
   },
 
@@ -160,6 +232,21 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     } catch (e) {
       set({ loading: false, error: authErrorMessage(e) })
     }
+  },
+
+  setUsername: async (raw: string) => {
+    const { user } = get()
+    if (!user) throw new Error('Not signed in')
+    const name = normalizeUsername(raw)
+    if (name) {
+      const invalid = usernameError(name)
+      if (invalid) throw new Error(invalid)
+      if (!user.email) throw new Error('This account has no email to sign in with.')
+      await usernameRepository.claim(user.uid, user.email, name)
+    } else {
+      await usernameRepository.release(user.uid)
+    }
+    set({ profile: await userRepository.getProfile(user.uid) })
   },
 
   clearFeedback: () => {

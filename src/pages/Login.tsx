@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react'
 import { Button, Checkbox, Icon, PasswordField, TextField, TextLink } from '@/components/ds'
-import { GoogleSignInButton } from '@/components/auth'
+import { AtSign, GoogleSignInButton } from '@/components/auth'
+import { useUsernameCheck } from '@/hooks/useUsernameCheck'
+import { looksLikeEmail, normalizeUsername, usernameError } from '@/lib/utils/username'
 import { useAuthStore } from '@/stores/authStore'
 
 type Mode = 'signin' | 'signup' | 'reset'
 
 const MIN_PASSWORD_LENGTH = 8
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 /** Gtrak DS voice: friendly coach, second person. Title Case for short titles. */
 const COPY: Record<Mode, { heading: string; sub: string; submit: string }> = {
@@ -45,10 +48,12 @@ const Login = () => {
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [displayName, setDisplayName] = useState('')
+  const [username, setUsername] = useState('')
   const [remember, setRemember] = useState(true)
   const [localError, setLocalError] = useState<string | null>(null)
 
   const copy = COPY[mode]
+  const usernameCheck = useUsernameCheck(mode === 'signup' ? username : '')
   const feedbackError = localError ?? error
 
   useEffect(() => {
@@ -70,8 +75,20 @@ const Login = () => {
   }
 
   const validate = (): string | null => {
-    if (!email.trim()) return 'Enter your email address.'
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return 'That email address is not valid.'
+    const id = email.trim()
+    if (mode !== 'signin') {
+      // Sign up and reset take an email only.
+      if (!id) return 'Enter your email address.'
+      if (!EMAIL_PATTERN.test(id)) return 'That email address is not valid.'
+      if (mode === 'signup' && usernameCheck.error) return `Username: ${usernameCheck.error}`
+      if (mode === 'signup' && usernameCheck.status === 'taken') return 'That username is taken. Try another.'
+    } else {
+      // Sign in takes an email or a username.
+      if (!id) return 'Enter your email or username.'
+      if (looksLikeEmail(id) ? !EMAIL_PATTERN.test(id) : usernameError(normalizeUsername(id))) {
+        return 'Enter a valid email or username.'
+      }
+    }
     if (mode === 'reset') return null
     if (!password) return 'Enter your password.'
     if (mode === 'signup') {
@@ -90,7 +107,7 @@ const Login = () => {
     }
     setLocalError(null)
     if (mode === 'signin') await signIn(email, password, remember)
-    else if (mode === 'signup') await signUp(email, password, displayName)
+    else if (mode === 'signup') await signUp(email, password, displayName, username)
     else await resetPassword(email)
   }
 
@@ -156,17 +173,63 @@ const Login = () => {
               />
             )}
 
-            <TextField
-              fieldSize="md"
-              label="Email"
-              isLabelHidden
-              type="email"
-              icon={<Icon name="mail" size={17} />}
-              value={email}
-              onChange={update(setEmail)}
-              placeholder="Enter your email"
-              autoComplete="email"
-            />
+            {mode !== 'signin' ? (
+              <TextField
+                fieldSize="md"
+                label="Email"
+                isLabelHidden
+                type="email"
+                icon={<Icon name="mail" size={17} />}
+                value={email}
+                onChange={update(setEmail)}
+                placeholder="Enter your email"
+                autoComplete="email"
+              />
+            ) : (
+              // Not type="email": it would reject a username. inputMode keeps
+              // the @ key on phone keyboards.
+              <TextField
+                fieldSize="md"
+                label="Email or username"
+                isLabelHidden
+                type="text"
+                inputMode="email"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                icon={<Icon name="mail" size={17} />}
+                value={email}
+                onChange={update(setEmail)}
+                placeholder="Enter your email or username"
+                autoComplete="username"
+              />
+            )}
+
+            {mode === 'signup' && (
+              <TextField
+                fieldSize="md"
+                label="Username (optional)"
+                isLabelHidden
+                icon={<AtSign />}
+                value={username}
+                onChange={update(setUsername)}
+                placeholder="Username (optional)"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                autoComplete="off"
+                maxLength={21}
+                error={
+                  usernameCheck.error
+                  ?? (usernameCheck.status === 'taken' ? 'That username is taken. Try another.' : undefined)
+                }
+                hint={
+                  usernameCheck.status === 'checking' ? 'Checking…'
+                  : usernameCheck.status === 'free' ? `@${usernameCheck.name} is free. Anyone who knows it can see the email it signs in with.`
+                  : undefined
+                }
+              />
+            )}
 
             {mode !== 'reset' && (
               <PasswordField
