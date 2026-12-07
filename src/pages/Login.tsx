@@ -225,7 +225,7 @@ const Login = () => {
                 }
                 hint={
                   usernameCheck.status === 'checking' ? 'Checking…'
-                  : usernameCheck.status === 'free' ? `@${usernameCheck.name} is free. Anyone who knows it can see the email it signs in with.`
+                  : usernameCheck.status === 'free' ? `@${usernameCheck.name} is free.`
                   : undefined
                 }
               />

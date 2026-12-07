@@ -5,7 +5,10 @@ import { UsernameChangeLimitError, UsernameTakenError } from '@/lib/repositories
 import { USERNAME_CHANGE_LIMIT, usernameChangesLeft } from '@/lib/utils/username'
 import { useAuthStore } from '@/stores/authStore'
 
-const PRIVACY_HINT = 'Anyone who knows your username can see the email it signs in with.'
+// Dev note, deliberately not shown in the UI: usernames/{name} is readable
+// without signing in (the sign-in screen needs it), so someone technical who
+// knows a username can read the email behind it straight from Firestore.
+// The app itself never displays it.
 
 /** "@" in the field's icon slot, so the name reads as a handle. */
 export const AtSign = () => <span className="subhead leading-none">@</span>
@@ -78,8 +81,8 @@ export function UsernameSetting() {
   const hint =
     saving ? 'Saving…'
     : check.status === 'checking' ? 'Checking…'
-    : check.status === 'free' ? `@${check.name} is free. ${PRIVACY_HINT}`
-    : saved ?? (signupNotice && !current ? signupNotice : PRIVACY_HINT)
+    : check.status === 'free' ? `@${check.name} is free.`
+    : saved ?? (signupNotice && !current ? signupNotice : undefined)
 
   return (
     <div className="flex flex-col gap-2">
